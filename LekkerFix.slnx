@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="LekkerFix.Api/LekkerFix.Api.csproj" />
+  <Project Path="LekkerFix.Tests/LekkerFix.Tests.csproj" />
+</Solution>
