@@ -1,0 +1,117 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:            # lets you re-run a deploy by hand from the Actions tab
+
+# Cancel an older run on the same branch/PR when you push again
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege by default; jobs ask for more only if they need it
+permissions:
+  contents: read
+
+env:
+  DOTNET_VERSION: '11.0.x'
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  API_PROJECT: LekkerFix.Api/LekkerFix.Api.csproj
+  IMAGE_NAME: ghcr.io/jessicam-coder/lekker-fix   # must be all lowercase for Docker
+
+jobs:
+  # ─────────────────────────── CI ───────────────────────────
+  build-and-test:
+    name: Build & test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --no-restore --configuration Release
+
+      - name: Test
+        run: >
+          dotnet test --no-build --configuration Release
+          --logger "trx;LogFileName=test-results.trx"
+          --collect:"XPlat Code Coverage"
+          --results-directory ./TestResults
+
+      - name: Upload test results & coverage
+        if: always()                                   # upload even when tests fail
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: ./TestResults
+
+      - name: Check for vulnerable NuGet packages
+        run: |
+          dotnet list package --vulnerable --include-transitive 2>&1 | tee vuln.txt
+          if grep -q -i "has the following vulnerable packages" vuln.txt; then
+            echo "::error::Vulnerable packages found — see the log above."
+            exit 1
+          fi
+
+  # ─────────────────────────── CD ───────────────────────────
+  # Only runs on pushes to main (not on PRs), and only if CI passed
+  publish-image:
+    name: Build & push Docker image
+    needs: build-and-test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write                                  # push to GitHub Container Registry
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: API_PROJECT=${{ env.API_PROJECT }}
+          tags: |
+            ${{ env.IMAGE_NAME }}:latest
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy
+    needs: publish-image
+    runs-on: ubuntu-latest
+    environment:
+      name: production                                 # add required reviewers in repo Settings → Environments
+    steps:
+      # Replace this with your host's deploy step once you pick one.
+      # Example for Render: store the service's deploy hook URL as a secret, then:
+      #   curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}&imgURL=${{ env.IMAGE_NAME }}:${{ github.sha }}"
+      - name: Deploy placeholder
+        run: echo "Image ${{ env.IMAGE_NAME }}:${{ github.sha }} is ready to deploy."
